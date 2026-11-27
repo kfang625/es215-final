@@ -8,9 +8,9 @@ FOLDER = "data/PJM 21 Zone"    # same folder as the other scripts
 DC_ZONE = "PL"                        # zone hosting the plant/data center (verify)
 
 # ---- PLACEHOLDERS: replace with values from PJM RTEP / interconnection facilities studies ----
-UPGRADE_COST_PER_MW = [50e3, 150e3, 300e3]   # $ of network upgrades per MW of grid-served DC load
+UPGRADE_COST_PER_MW = [15e3, 45e3, 90e3]     # $ of network upgrades per MW of grid-served DC load
 RATE, YEARS, OM = 0.08, 40, 0.02             # cost of capital, recovery life, annual O&M adder
-HH_KWH_MONTH = 900                           # household use for the bill example (approx.; verify)
+HH_KWH_MONTH = 817                           # household use for the bill example
 ASSIGNED = [1.0, 0.75, 0.5, 0.25, 0.0]       # share of upgrade cost assigned to the data center
 
 crf = RATE * (1 + RATE) ** YEARS / ((1 + RATE) ** YEARS - 1)
