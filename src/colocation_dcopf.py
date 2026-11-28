@@ -1,50 +1,55 @@
-"""
-Simple zonal dispatch / DC-flow model for the data-center co-location study.
-Only needs: numpy, pandas, scipy.
-
-Run:  python colocation_dcopf.py --demo      (synthetic 4-zone data, checks the code works)
-      python colocation_dcopf.py             (ICARUS 21-zone data, after you fill in load_icarus)
-"""
 import argparse
 import numpy as np
 import pandas as pd
 from scipy.optimize import linprog
 
-# ----------------------------- settings you can change -----------------------------
 DC_MW, LOAD_FACTOR = 1000, 0.90          # data center size and average load factor
 PLANT_MW = 1000                          # nuclear plant paired with the data center
 GRID_SHARE = 0.10                        # setup B: share of DC load still drawn from grid
 OUTAGE_FRAC = 0.05                       # fallback case: share of hours the plant is offline
-GAS_COST, GAS_CO2 = 35.0, 0.37           # new gas unit: $/MWh and tCO2/MWh (rough placeholders)
-VOLL = 5000.0                            # $/MWh penalty on unserved energy
-N_HOURS = 24 * 28                        # hours simulated (4 weeks keeps it fast)
+GAS_COST, GAS_CO2 = 35.0, 0.37           # new gas unit: $/MWh and tCO2/MWh (placeholders)
+CLEAN_CF = 0.93                          # NREL ATB large-reactor capacity factor (for C_clean)
+CO2_PER_MMBTU = 0.05306                  # t CO2 per MMBtu (EPA GHG Emission Factors Hub 2025)
+FLEET_HR = 7.535                         # MMBtu/MWh, EIA 2025 average combined-cycle heat rate
+GAS_VOM = 2.5                            # $/MWh variable O&M (assumption -- recheck ATB)
+VOLL = 2000.0                            # $/MWh penalty on unserved energy
+N_HOURS = 24 * 28                        # hours simulated
 SEED = 0
 
 
-# ----------------------------- data loading -----------------------------
-def demo_data():
-    """Tiny synthetic system so you can test the code before touching ICARUS."""
-    zones = ["Z1", "Z2", "Z3", "Z4"]
-    blocks = pd.DataFrame([
-        # zone, fuel, cap MW, cost $/MWh, tCO2/MWh
-        ("Z1", "nuclear", 3000, 8, 0.0), ("Z1", "coal", 1500, 30, 1.0),
-        ("Z2", "gas", 3000, 40, 0.40), ("Z3", "gas", 2500, 45, 0.45),
-        ("Z4", "gas", 2500, 60, 0.55), ("Z4", "oil", 800, 150, 0.75),
-    ], columns=["zone", "fuel", "cap", "cost", "co2"])
-    lines = pd.DataFrame([("Z1", "Z2", 1500), ("Z2", "Z3", 1500),
-                          ("Z3", "Z4", 800), ("Z1", "Z4", 600)], columns=["a", "b", "cap"])
-    t = np.arange(N_HOURS)
-    shape = 1 + 0.25 * np.sin(2 * np.pi * (t % 24 - 14) / 24)
-    base = {"Z1": 1500, "Z2": 2500, "Z3": 2000, "Z4": 2800}
-    load = pd.DataFrame({z: base[z] * shape for z in zones})
-    return blocks, lines, load, "Z1"            # last item = zone of the data center
+# def demo_data():
+#     zones = ["Z1", "Z2", "Z3", "Z4"]
+#     blocks = pd.DataFrame([
+#         # zone, fuel, cap MW, cost $/MWh, tCO2/MWh
+#         ("Z1", "nuclear", 3000, 8, 0.0), ("Z1", "coal", 1500, 30, 1.0),
+#         ("Z2", "gas", 3000, 40, 0.40), ("Z3", "gas", 2500, 45, 0.45),
+#         ("Z4", "gas", 2500, 60, 0.55), ("Z4", "oil", 800, 150, 0.75),
+#     ], columns=["zone", "fuel", "cap", "cost", "co2"])
+#     lines = pd.DataFrame([("Z1", "Z2", 1500), ("Z2", "Z3", 1500),
+#                           ("Z3", "Z4", 800), ("Z1", "Z4", 600)], columns=["a", "b", "cap"])
+#     t = np.arange(N_HOURS)
+#     shape = 1 + 0.25 * np.sin(2 * np.pi * (t % 24 - 14) / 24)
+#     base = {"Z1": 1500, "Z2": 2500, "Z3": 2000, "Z4": 2800}
+#     load = pd.DataFrame({z: base[z] * shape for z in zones})
+#     return blocks, lines, load, "Z1"            # last item = zone of the data center
 
 
 def load_icarus(folder="data/PJM 21 Zone"):
+    global GAS_COST, GAS_CO2 
     gens = pd.read_csv(f"{folder}/generators.csv")
     lines = pd.read_csv(f"{folder}/lines.csv")
     load = pd.read_csv(f"{folder}/load_profiles_zone.csv")
     tech = pd.read_csv(f"{folder}/tech_cost_ef_elcc.csv").set_index("Tech")
+
+    # New gas unit in setup C = same cost/emissions as the existing combined-cycle fleet
+    GAS_COST = float(tech.loc["NGCC", "Var_Cost"])
+    GAS_CO2 = float(tech.loc["NGCC", "EF"])
+    print(f"GAS_COST={GAS_COST:.2f} $/MWh, GAS_CO2={GAS_CO2:.3f} t/MWh (from tech file NGCC row)")
+
+    new_hr = GAS_CO2 / CO2_PER_MMBTU                     # implied heat rate of the tech-file unit (~6.3)
+    fleet_cost = (GAS_COST - GAS_VOM) * FLEET_HR / new_hr + GAS_VOM   # only the fuel part scales with heat rate
+    fleet_co2 = CO2_PER_MMBTU * FLEET_HR                 # ~0.400 t/MWh
+    print(f"existing gas_cc blocks: {fleet_cost:.2f} $/MWh, {fleet_co2:.3f} t/MWh (heat rate {FLEET_HR})")
 
     # ---- load: four one-week slices (Jan, Apr, Jul, Oct) = 672 hours ----
     zones = [c for c in load.columns if c not in ("Time", "Month", "Day", "Hour")]
@@ -59,7 +64,6 @@ def load_icarus(folder="data/PJM 21 Zone"):
     gens = gens[(online.isna() | (online <= 2026)) & ~(retire <= 2026)]
 
     # PlantType text -> (fuel label, row name in tech_cost_ef_elcc.csv).
-    # The tech codes below are GUESSES except COAL and BIO; fix after the printout.
     def classify(pt):
         p = str(pt).lower()
         if "nuclear" in p:                  return "nuclear", "NUC"
@@ -73,7 +77,7 @@ def load_icarus(folder="data/PJM 21 Zone"):
         if "solar" in p:                    return "solar", None
         if "hydro" in p and "pumped" not in p:
                                             return "hydro", None
-        return "other", None                # storage, pumped storage, fuel cells: left out
+        return "other", None                # left out storage, pumped storage, fuel cells
     # Rough average capacity factors for wind/solar/hydro (placeholders; verify)
     VRE_CF = {"wind": 0.35, "solar": 0.25, "hydro": 0.40}
 
@@ -88,20 +92,21 @@ def load_icarus(folder="data/PJM 21 Zone"):
         if fuel in VRE_CF:                       # zero-cost, derated by average CF
             rows.append((zone, fuel, cap * VRE_CF[fuel], 0.0, 0.0))
         elif t is not None and t in tech.index:  # thermal: cost and CO2 from tech file
-            rows.append((zone, fuel, cap, tech.loc[t, "Var_Cost"], tech.loc[t, "EF"]))
+            c, e = tech.loc[t, "Var_Cost"], tech.loc[t, "EF"]
+            if fuel == "gas_cc":                 # existing fleet: fleet-average efficiency
+                c, e = fleet_cost, fleet_co2
+            rows.append((zone, fuel, cap, c, e))
         elif fuel != "other":
             print(f"DROPPED (no tech match): {zone} {fuel} {cap:.0f} MW")
     blocks = pd.DataFrame(rows, columns=["zone", "fuel", "cap", "cost", "co2"])
 
-    # ---- lines: keep PJM-internal pairs; the model uses one symmetric limit ----
     lines = lines[lines.Zone1.isin(zones) & lines.Zone2.isin(zones)].copy()
     lines["cap"] = lines[["Cap_Z1_to_Z2_MW", "Cap_Z2_to_Z1_MW"]].min(axis=1)
     lines = lines.rename(columns={"Zone1": "a", "Zone2": "b"})[["a", "b", "cap"]]
 
-    return blocks, lines, load, "PL"   # "PL" = PPL zone column; verify this is Susquehanna's zone
+    return blocks, lines, load, "PL"
 
 
-# ----------------------------- one-hour LP -----------------------------
 def solve_hour(cap_g, cost_g, zone_idx, lines_a, lines_b, line_cap, load_z):
     """min cost s.t. zonal balance and line limits. Returns g, shed, LMP, flows."""
     G, L, Z = len(cap_g), len(line_cap), len(load_z)
@@ -146,8 +151,8 @@ def run(blocks, lines, load, extra_load, plant_row, outage):
     return out
 
 
-def main(demo):
-    blocks, lines, load, dc_zone = demo_data() if demo else load_icarus()
+def main():
+    blocks, lines, load, dc_zone = load_icarus()
     load = load.iloc[:N_HOURS].reset_index(drop=True)
     rng = np.random.default_rng(SEED)
     outage = rng.random(len(load)) < OUTAGE_FRAC
@@ -180,7 +185,8 @@ def main(demo):
             dcB[dc_zone] = GRID_SHARE * dc_avg
         B = run(no_plant, lines, load, dcB, None, o)
         for gname, gcost, gco2 in [("C_gas", GAS_COST, GAS_CO2), ("C_clean", 0.0, 0.0)]:
-            new = pd.DataFrame([(dc_zone, gname, DC_MW, gcost, gco2)], columns=b.columns)
+            new = pd.DataFrame([(dc_zone, gname, DC_MW * (CLEAN_CF if gname == "C_clean" else 1.0), gcost, gco2)],
+                   columns=b.columns)
             C = run(pd.concat([with_plant, new], ignore_index=True), lines, load, dc_full,
                     plant_row, o)
             results[(label, gname)] = C
@@ -204,5 +210,4 @@ def main(demo):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(); p.add_argument("--demo", action="store_true")
-    main(p.parse_args().demo)
+    main()

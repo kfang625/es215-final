@@ -1,15 +1,21 @@
 """Network-upgrade classification case: how much of a data center's upgrade cost lands on
-   other ratepayers as the DC-assigned share goes from 100% to 0%.
-   Run next to colocation_dcopf.py:   python classification.py"""
+   other ratepayers as the DC-assigned share goes from 100% to 0%"""
 import pandas as pd
-import colocation_dcopf as m          # reuse DC_MW, LOAD_FACTOR, GRID_SHARE
+import colocation_dcopf as m 
 
-FOLDER = "data/PJM 21 Zone"    # same folder as the other scripts
-DC_ZONE = "PL"                        # zone hosting the plant/data center (verify)
+FOLDER = "data/PJM 21 Zone"
+DC_ZONE = "PL"
 
 # ---- PLACEHOLDERS: replace with values from PJM RTEP / interconnection facilities studies ----
 UPGRADE_COST_PER_MW = [15e3, 45e3, 90e3]     # $ of network upgrades per MW of grid-served DC load
-RATE, YEARS, OM = 0.08, 40, 0.02             # cost of capital, recovery life, annual O&M adder
+ROE = 0.1050
+EQ = 0.560
+DEBT_COST = 0.0450
+T = 0.2652
+ror = (1 - EQ) * DEBT_COST + EQ * ROE        # 0.0786 = line 106
+RATE = ror + T / (1 - T) * EQ * ROE          # 0.0998: pre-tax return, adds the line 115 tax component
+YEARS = 53                                   # gross transmission plant / depreciation expense
+OM = 0.0066                                  # O&M + non-income taxes per $ of net transmission plant
 HH_KWH_MONTH = 817                           # household use for the bill example
 ASSIGNED = [1.0, 0.75, 0.5, 0.25, 0.0]       # share of upgrade cost assigned to the data center
 
