@@ -1,3 +1,8 @@
+"""Sweep gas price, plant outage share and grid share. Run next to colocation_dcopf.py.
+   python sweep.py --demo     (test)      python sweep.py     (ICARUS data)
+
+CHANGED vs. the original: setup B now builds its grid with m.system_B (plant keeps its unused
+output on the grid when m.B_SELL_SURPLUS is on), and main() takes an output path and returns df."""
 import argparse
 import numpy as np
 import pandas as pd
@@ -8,8 +13,8 @@ OUTAGE   = [0.0, 0.05, 0.15]     # share of hours the plant is offline
 SHARE    = [0.0, 0.10, 0.50]     # setup B: share of DC load drawn from grid
 
 
-def main():
-    blocks, lines, load, dc_zone = m.load_icarus()
+def main(demo, out_path="sweep_results.csv"):
+    blocks, lines, load, dc_zone = m.demo_data() if demo else m.load_icarus()
     load = load.iloc[:m.N_HOURS].reset_index(drop=True)
     zero = pd.DataFrame(0.0, index=load.index, columns=load.columns)
     dc_avg = m.DC_MW * m.LOAD_FACTOR
@@ -33,14 +38,14 @@ def main():
             base = m.run(with_plant, lines, load, zero, pr, out)
             res = {("A_grid", np.nan): m.run(with_plant, lines, load, dc_full, pr, out)}
             for name, cost, co2 in [("C_gas", m.GAS_COST * gm, m.GAS_CO2), ("C_clean", 0.0, 0.0)]:
-                new = pd.DataFrame([(dc_zone, name, m.DC_MW * (m.CLEAN_CF if name == "C_clean" else 1.0), cost, co2)],
-                   columns=b.columns)
+                new = pd.DataFrame([(dc_zone, name, m.DC_MW, cost, co2)], columns=b.columns)
                 res[(name, np.nan)] = m.run(pd.concat([with_plant, new], ignore_index=True),
                                             lines, load, dc_full, pr, out)
             for sh in SHARE:
                 dcB = zero.copy(); dcB[dc_zone] = sh * dc_avg
                 dcB.loc[out, dc_zone] = m.DC_MW              # fallback: full draw when plant is out
-                res[("B_coloc", sh)] = m.run(b, lines, load, dcB, None, out)
+                Bb, Br = m.system_B(b, plant, dc_avg, sh)    # CHANGED
+                res[("B_coloc", sh)] = m.run(Bb, lines, load, dcB, Br, out)
             for (case, sh), r in res.items():
                 recs.append(dict(gas_mult=gm, outage=of, share=sh, case=case,
                                  d_other_pay_M=(r["other_pay"] - base["other_pay"]) / 1e6,
@@ -50,7 +55,7 @@ def main():
             print(f"done gas x{gm}, outage {of:.0%}", flush=True)
 
     df = pd.DataFrame(recs)
-    df.to_csv("sweep_results.csv", index=False)
+    df.to_csv(out_path, index=False)
     pd.set_option("display.width", 160)
 
     print("\n=== RANGES over the whole sweep (min / median / max) ===")
@@ -78,7 +83,9 @@ def main():
     d["d_other_pay_M"] -= A["d_other_pay_M"].reindex(d.index.droplevel("share")).values
     d["d_CO2_kt"] -= A["d_CO2_kt"].reindex(d.index.droplevel("share")).values
     print(d.round(1).to_string())
+    return df
 
 
 if __name__ == "__main__":
-    main()
+    p = argparse.ArgumentParser(); p.add_argument("--demo", action="store_true")
+    main(p.parse_args().demo)
