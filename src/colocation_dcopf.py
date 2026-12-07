@@ -194,6 +194,7 @@ def run(blocks, lines, load, extra_load, plant_row, outage):
         out["shed"] += shed.sum()
         out["co2"] += (g * blocks.co2.values).sum()
         out["other_pay"] += (lmp * load.iloc[t].values).sum()   # what non-DC load pays
+        out["dc_pay"] += (lmp * extra_load.iloc[t].values).sum()  # CHANGED: what the DC itself pays at LMP for its grid draw
         out["lmp_dc"].append(lmp)
     out["lmp_mean"] = float(np.mean(out["lmp_dc"]))
     del out["lmp_dc"], out["plant_mwh"]
@@ -248,6 +249,7 @@ def main(demo, out="results.csv"):
                             for k, v in results.items()]
     df["d_CO2_kt"] = [(v["co2"] - base_rows[k[0]]["co2"]) / 1e3 for k, v in results.items()]
     df["shed_MWh"] = df["shed"]
+    df["dc_pay_$M"] = df["dc_pay"] / 1e6                 # CHANGED: the DC's own energy bill (used by allocation.py)
     print(df[["d_other_pay_$M", "d_CO2_kt", "shed_MWh", "lmp_mean"]].round(2).to_string())
     df.to_csv(out)
 
