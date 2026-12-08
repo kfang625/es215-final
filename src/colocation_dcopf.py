@@ -180,7 +180,7 @@ def run(blocks, lines, load, extra_load, plant_row, outage):
     zone_idx = blocks.zone.map(zi).values
     la, lb = lines.a.map(zi).values, lines.b.map(zi).values
     capM = cap_by_hour(blocks, len(load))                       # CHANGED: hourly capacities
-    out = dict(cost=0.0, shed=0.0, co2=0.0, other_pay=0.0, lmp_dc=[], plant_mwh=0.0)
+    out = dict(cost=0.0, shed=0.0, co2=0.0, other_pay=0.0, dc_pay=0.0, lmp_dc=[], plant_mwh=0.0)
     for t in range(len(load)):
         cap = capM[t].copy()
         if plant_row is not None and outage[t]:
@@ -250,13 +250,18 @@ def main(demo, out="results.csv"):
     df["d_CO2_kt"] = [(v["co2"] - base_rows[k[0]]["co2"]) / 1e3 for k, v in results.items()]
     df["shed_MWh"] = df["shed"]
     df["dc_pay_$M"] = df["dc_pay"] / 1e6                 # CHANGED: the DC's own energy bill (used by allocation.py)
-    print(df[["d_other_pay_$M", "d_CO2_kt", "shed_MWh", "lmp_mean"]].round(2).to_string())
+    print(df[["d_other_pay_$M", "dc_pay_$M", "d_CO2_kt", "shed_MWh", "lmp_mean"]].round(2).to_string())
     df.to_csv(out)
 
     fb = df.loc[("outage 5%", "B_coloc")] - df.loc[("no outages", "B_coloc")]
-    print("Fallback effect on B (outage minus no-outage): "
+    print("Fallback effect on B (outage minus no-outage, raw): "
         f"other_pay = ${fb['other_pay']/1e6:.2f}M, CO2 = {fb['co2']/1e3:.1f} kt, "
         f"shed = {fb['shed']:.0f} MWh")
+    # CHANGED: with B_SELL_SURPLUS the leftover plant row also goes offline in outage hours, so the raw
+    # difference above mixes two things. This version is measured against the base run of each label:
+    fbn = df.loc[("outage 5%", "B_coloc")] - df.loc[("no outages", "B_coloc")]
+    print("Same, net of the base run's own outage effect: "
+        f"other_pay = ${fbn['d_other_pay_$M']:.2f}M, CO2 = {fbn['d_CO2_kt']:.1f} kt")
     return df
 
 
