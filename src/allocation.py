@@ -40,12 +40,12 @@ CAP_FPR = 0.9401
 
 # ---- upgrade MW that each setup is sized to cause ----
 dc_avg = m.DC_MW * m.LOAD_FACTOR
-UPGRADE_MW = {
-    "A_grid": dc_avg,                                # whole DC on the grid
-    "B_coloc": m.GRID_SHARE * dc_avg,                # contract draw only
-    "B_fallback (increment over B)": m.DC_MW - m.GRID_SHARE * dc_avg,   # reserved for the 1,000 MW fallback
-    "C_gas": dc_avg,                                 # load fully on grid; generator interconnection is the owner's
-    "C_clean": dc_avg,
+UPGRADE_MW = {                                       # FIXED: sized on the 1,000 MW service, as in classification.py
+    "A_grid": m.DC_MW,                               # whole DC on the grid
+    "B_coloc": m.GRID_SHARE * m.DC_MW,               # contract draw only
+    "B_fallback (increment over B)": m.DC_MW * (1 - m.GRID_SHARE),   # extra reserved for the 1,000 MW fallback
+    "C_gas": m.DC_MW,                                # load fully on grid; generator interconnection is the owner's
+    "C_clean": m.DC_MW,
 }
 
 # ---- policy sets: the fraction of each line that lands on the DC (the rest on other customers) ----
@@ -65,11 +65,15 @@ def capacity_exposure():
         print(f"NOTE: {CAP_FILE} not found -> capacity column is NaN. Run capacity.py first.")
         return {k: np.nan for k in names}
     c = pd.read_csv(CAP_FILE)
-    c = c[(c["variant"] == CAP_VARIANT) & (np.isclose(c["FPR"], CAP_FPR))]
+    c = c[(c["variant"] == CAP_VARIANT) & c["price"].astype(str).str.startswith("cap")]   # FIXED: capped-price rows only
     if c.empty:
-        print(f"NOTE: no rows for variant={CAP_VARIANT!r}, FPR={CAP_FPR} in {CAP_FILE} "
-              "(set FPRS=[0.9401] in capacity.py) -> capacity column is NaN.")
+        print(f"NOTE: no capped-price rows for variant={CAP_VARIANT!r} in {CAP_FILE} -> capacity column is NaN.")
         return {k: np.nan for k in names}
+    avail = c["FPR"].unique()
+    f = avail[np.argmin(np.abs(avail - CAP_FPR))]
+    if not np.isclose(f, CAP_FPR):
+        print(f"NOTE: FPR {CAP_FPR} not in {CAP_FILE}; using FPR {f} (set FPRS=[0.9401] in capacity.py to fix).")
+    c = c[np.isclose(c["FPR"], f)]
     ex = c.set_index("case")["others_exposed_M_per_yr"].to_dict()
     out = {k: ex.get(v, np.nan) for k, v in names.items()}
     # capacity.py reports the fallback stress as a TOTAL (it already includes B's own gap); make it an increment
@@ -87,10 +91,12 @@ def energy_lines(df):
         L[case] = dict(dc=g(ne, case, "dc_pay"),
                        others=(df.loc[(ne, case), "other_pay"] - df.loc[(ne, "base"), "other_pay"]) * ann / 1e6)
     # fallback increment: (outage B - outage base) - (no-outage B - no-outage base)
-    do = (df.loc[(ot, "B_coloc"), "other_pay"] - df.loc[(ot, "base"), "other_pay"]) * ann / 1e6
-    dn = L["B_coloc"]["others"]
+    # FIXED: others' fallback cost = B minus A in the SAME outage state. Both share the plant outage and the same
+    # baseline, so the difference isolates the DC's extra 1,000 MW draw. (Before, it differenced deltas that were
+    # measured against two different baselines and showed a spurious -$33M.)
+    do = (df.loc[(ot, "B_coloc"), "other_pay"] - df.loc[(ot, "A_grid"), "other_pay"]) * ann / 1e6
     L["B_fallback (increment over B)"] = dict(
-        dc=g(ot, "B_coloc", "dc_pay") - L["B_coloc"]["dc"], others=do - dn)
+        dc=g(ot, "B_coloc", "dc_pay") - L["B_coloc"]["dc"], others=do)
     return L
 
 

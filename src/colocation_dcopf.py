@@ -259,9 +259,10 @@ def main(demo, out="results.csv"):
         f"shed = {fb['shed']:.0f} MWh")
     # CHANGED: with B_SELL_SURPLUS the leftover plant row also goes offline in outage hours, so the raw
     # difference above mixes two things. This version is measured against the base run of each label:
-    fbn = df.loc[("outage 5%", "B_coloc")] - df.loc[("no outages", "B_coloc")]
-    print("Same, net of the base run's own outage effect: "
-        f"other_pay = ${fbn['d_other_pay_$M']:.2f}M, CO2 = {fbn['d_CO2_kt']:.1f} kt")
+    # FIXED: the DC-caused fallback effect is B minus A in the same outage state (both lose the plant, same baseline)
+    fbn = df.loc[("outage 5%", "B_coloc")] - df.loc[("outage 5%", "A_grid")]
+    print("DC-caused fallback effect (B minus A, same outage state): "
+        f"other_pay = ${fbn['other_pay']/1e6:.2f}M, CO2 = {fbn['co2']/1e3:.1f} kt")
     return df
 
 
